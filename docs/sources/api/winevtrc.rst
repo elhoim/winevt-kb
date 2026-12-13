@@ -116,6 +116,14 @@ winevtrc.storage module
    :show-inheritance:
    :undoc-members:
 
+winevtrc.string\_formatter module
+---------------------------------
+
+.. automodule:: winevtrc.string_formatter
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 winevtrc.versions module
 ------------------------
 
