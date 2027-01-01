@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the Windows Resource (WRC) file class."""
 
+import io
 import unittest
 
 from winevtrc import resource_file
@@ -1181,7 +1182,160 @@ class WindowsResourceFileTest(test_lib.BaseTestCase):
             finally:
                 windows_resource_file.Close()
 
-    # TODO: add HasWEVTTemplateResource
+    def testHasMessageTableResourceReadFailure(self):
+        """Tests the HasMessageTableResource function on a read failure."""
+
+        class _TestFailingResourceStream:
+            """Windows Resource stream that fails to read."""
+
+            # pylint: disable=invalid-name
+            def get_resource_by_identifier(self, unused_identifier):
+                """Retrieves a resource.
+
+                Raises:
+                  OSError: always.
+                """
+                raise OSError("read failure")
+
+        windows_resource_file = resource_file.WindowsResourceFile("test.dll")
+        windows_resource_file._wrc_stream = _TestFailingResourceStream()
+
+        self.assertFalse(windows_resource_file.HasMessageTableResource())
+
+    def testHasWEVTTemplateResource(self):
+        """Tests the HasWEVTTemplateResource and GetWEVTTemplateResource functions."""
+        windows_resource_file = self._OpenTestResourceFile(
+            [("WEVT_TEMPLATE", 1, 0x0409, b"data")]
+        )
+        self.assertTrue(windows_resource_file.HasWEVTTemplateResource())
+
+        wrc_resource = windows_resource_file.GetWEVTTemplateResource()
+        resource_data = wrc_resource.items[0].sub_items[0].read()
+        self.assertEqual(resource_data, b"data")
+
+        windows_resource_file.Close()
+
+        windows_resource_file = self._OpenTestResourceFile([(11, 1, 0x0409, b"data")])
+        self.assertFalse(windows_resource_file.HasWEVTTemplateResource())
+        windows_resource_file.Close()
+
+    def testHasWEVTTemplateResourceNoWrc(self):
+        """Tests the HasWEVTTemplateResource function without a resource section."""
+        windows_resource_file = self._OpenTestResourceFile(None)
+        self.assertFalse(windows_resource_file.HasWEVTTemplateResource())
+        windows_resource_file.Close()
+
+    def _OpenTestResourceFile(self, resources, **kwargs):
+        """Opens a Windows Resource file created for testing.
+
+        Args:
+          resources (list[tuple[int|str, int|str, int, bytes]]): resources or None
+              for a file without a resource section.
+          kwargs (dict[str, object]): arguments of WindowsResourceFile.
+
+        Returns:
+          WindowsResourceFile: Windows Resource file.
+        """
+        windows_resource_file = resource_file.WindowsResourceFile("test.dll", **kwargs)
+        windows_resource_file.OpenFileObject(
+            io.BytesIO(test_lib.CreatePEFile(resources))
+        )
+        return windows_resource_file
+
+    def testVersionInformationPreferredLanguage(self):
+        """Tests the version information of the preferred language."""
+        resources = [
+            (
+                16,
+                1,
+                0x0407,
+                test_lib.CreateVersionInformationResourceData((1, 2, 3, 4)),
+            ),
+            (
+                16,
+                1,
+                0x0409,
+                test_lib.CreateVersionInformationResourceData(
+                    (65535, 65534, 65533, 65532), (1000, 2000, 3000, 4000)
+                ),
+            ),
+        ]
+
+        windows_resource_file = self._OpenTestResourceFile(resources)
+        with self.assertLogs(level="WARNING") as log_context:
+            self.assertEqual(
+                windows_resource_file.file_version, "65535.65534.65533.65532"
+            )
+
+        self.assertEqual(windows_resource_file.product_version, "1000.2000.3000.4000")
+        self.assertEqual(
+            log_context.output,
+            [
+                "WARNING:root:Mismatch between file version: "
+                "65535.65534.65533.65532 and product version: "
+                "1000.2000.3000.4000 in resource file: test.dll."
+            ],
+        )
+        windows_resource_file.Close()
+
+        # The first language is used if the preferred language is not available.
+        windows_resource_file = self._OpenTestResourceFile(
+            resources, preferred_language_identifier=0x040C
+        )
+        with self.assertNoLogs(level="WARNING"):
+            self.assertEqual(windows_resource_file.product_version, "1.2.3.4")
+
+        self.assertEqual(windows_resource_file.file_version, "1.2.3.4")
+        windows_resource_file.Close()
+
+    def testVersionInformationNotAvailable(self):
+        """Tests the version properties without a version information resource."""
+        windows_resource_file = self._OpenTestResourceFile([(11, 1, 0x0409, b"data")])
+        self.assertIsNone(windows_resource_file.file_version)
+        self.assertIsNone(windows_resource_file.product_version)
+        windows_resource_file.Close()
+
+    def testGetMUILanguagePreferredLanguage(self):
+        """Tests the GetMUILanguage function with multiple languages."""
+        resources = [
+            ("MUI", 1, 0x0407, test_lib.CreateMUIResourceData("de-DE")),
+            ("MUI", 1, 0x0409, test_lib.CreateMUIResourceData("en-US")),
+        ]
+
+        windows_resource_file = self._OpenTestResourceFile(resources)
+        self.assertEqual(windows_resource_file.GetMUILanguage(), "en-US")
+        windows_resource_file.Close()
+
+        windows_resource_file = self._OpenTestResourceFile(
+            resources, preferred_language_identifier=0x040C
+        )
+        self.assertEqual(windows_resource_file.GetMUILanguage(), "de-DE")
+        windows_resource_file.Close()
+
+    def testGetMUILanguageNotAvailable(self):
+        """Tests the GetMUILanguage function without a MUI resource."""
+        windows_resource_file = self._OpenTestResourceFile([(11, 1, 0x0409, b"data")])
+        self.assertIsNone(windows_resource_file.GetMUIResource())
+        self.assertIsNone(windows_resource_file.GetMUILanguage())
+        windows_resource_file.Close()
+
+    def testOpenFileObjectAndCloseErrors(self):
+        """Tests the OpenFileObject and Close functions on errors."""
+        windows_resource_file = resource_file.WindowsResourceFile("test.dll")
+
+        with self.assertRaisesRegex(OSError, "Not opened."):
+            windows_resource_file.Close()
+
+        file_object = io.BytesIO(test_lib.CreatePEFile(None))
+        windows_resource_file.OpenFileObject(file_object)
+
+        with self.assertRaisesRegex(OSError, "Already open."):
+            windows_resource_file.OpenFileObject(file_object)
+
+        windows_resource_file.Close()
+
+        with self.assertRaisesRegex(OSError, "Not opened."):
+            windows_resource_file.Close()
 
 
 if __name__ == "__main__":
